@@ -271,11 +271,13 @@ waifu nsfw --list-tags            # show ALL tags (SFW + NSFW)
 
 ## Screenshots
 
-<img width="887" height="428" alt="waifufetch output" src="https://github.com/user-attachments/assets/f07a4e5d-f312-43e7-a048-501ec5ac18b3" />
+<img width="887" height="428" alt="waifufetch default output" src="https://github.com/user-attachments/assets/f07a4e5d-f312-43e7-a048-501ec5ac18b3" />
 
-<img width="auto" height="500" alt="waifu display" src="https://github.com/user-attachments/assets/038193f0-eb9f-40b2-841a-59729b4934e4" />
+<img width="auto" height="500" alt="waifufetch img2txt" src="https://github.com/user-attachments/assets/038193f0-eb9f-40b2-841a-59729b4934e4" />
 
-<img width="auto" height="500" alt="waifu femboy" src="https://github.com/user-attachments/assets/d3a9a97d-65e1-45d1-8507-f9e092645dd1" />
+<img width="auto" height="500" alt="waifufetch jp2a rem" src="https://github.com/user-attachments/assets/d3a9a97d-65e1-45d1-8507-f9e092645dd1" />
+
+<img width="720" height="auto" alt="waifufetch sixel" src="https://github.com/user-attachments/assets/da0ef282-7fd3-428b-98d2-aa0a59f36463" />
 
 ## License
 

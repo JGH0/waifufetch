@@ -13,7 +13,7 @@ optdepends=('kitty: native image display in kitty terminal'
             'jp2a: black and white ASCII art fallback'
             'img2txt: colored ASCII art fallback (caca-utils)')
 source=("$pkgname-$pkgver.tar.gz::https://github.com/JGH0/$pkgname/archive/v1.4.3.tar.gz")
-sha256sums=('0000000000000000000000000000000000000000000000000000000000000000')
+sha256sums=('2f8e1db9a1b4d2becf5dfaa5bbb7d10d8b6494b688b3f02f21626c39f8e4be71')
 
 package() {
     cd "$srcdir/$pkgname-$pkgver"

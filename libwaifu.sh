@@ -1209,7 +1209,22 @@ collect_info() {
 
     # ---- Host ----
     user="$(whoami 2>/dev/null || echo "${USER:-unknown}")"
-    host="$(hostname 2>/dev/null || echo "unknown")"
+    # `hostname` may be missing (no inetutils package on Arch installs), so
+    # fall back to $HOSTNAME, /etc/hostname, hostnamectl, then /proc.
+    host="$(hostname 2>/dev/null || true)"
+    if [[ -z "$host" ]]; then
+        if [[ -n "${HOSTNAME:-}" ]]; then
+            host="$HOSTNAME"
+        elif [[ -r /etc/hostname ]]; then
+            read -r host < /etc/hostname || true
+        elif command -v hostnamectl &>/dev/null; then
+            host="$(hostnamectl --static 2>/dev/null || true)"
+        elif [[ -r /proc/sys/kernel/hostname ]]; then
+            read -r host < /proc/sys/kernel/hostname || true
+        fi
+    fi
+    host="${host%%.*}"   # short name, like most fetch tools
+    [[ -z "$host" ]] && host="unknown"
     INFO_PAIRS+=("Host" "${user}@${host}")
 
     # ---- Kernel ----

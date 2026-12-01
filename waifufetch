@@ -259,30 +259,19 @@ main() {
 
             # ---- Unified sizing (one rule for every image) ----
             # Everything derives from the image's real aspect ratio (w/h).
-            # The image is made exactly as large as its natural aspect allows
-            # inside the space it has, and the info block is then given as
-            # many blank lines (after its last line) as needed to match the
-            # image height, so the prompt always follows the taller one.
+            # Images are scaled up to fill the space they have (any size of
+            # source image renders the same), and the info gets blank lines
+            # after its last line to match the image height so the prompt
+            # always follows the taller one.
             #
-            # Caps: image width <= half terminal (and never so wide the info
-            # is cut off); image height <= twice the info height; and the
-            # whole thing stays on screen.
+            # Layout contract: real terminal size when it can be read,
+            # otherwise the standard 80x24. Shells often strip LINES/COLUMNS,
+            # and tput cannot read the tty in many pipelines, so both are
+            # optional.
             local _info_h=$INFO_LINE_COUNT
             [[ $_info_h -lt 1 ]] && _info_h=1
 
-            local term_height="${LINES:-24}"
-            command -v tput &>/dev/null && term_height="$(tput lines 2>/dev/null || echo 24)"
-
-            local _col_budget=$(( width - max_info_width - 4 ))
-            [[ $_col_budget -lt 15 ]] && _col_budget=15
-            local _box_max_w=$(( width / 2 ))
-            [[ $_box_max_w -lt 15 ]] && _box_max_w=15
-            [[ $_box_max_w -gt $_col_budget ]] && _box_max_w=$_col_budget
-
-            # Desktop terminal by default: 120x40 text cells (a common
-            # 1080p/4K default font size). LINES/COLUMNS from the shell are
-            # often stale/stripped; the TTY size is preferred when available.
-            local term_w="$width" term_h=40
+            local term_w="${COLUMNS:-80}" term_h="${LINES:-24}"
             if command -v tput &>/dev/null; then
                 local _tw _th
                 _tw="$(tput cols 2>/dev/null || true)"
@@ -290,62 +279,68 @@ main() {
                 [[ "$_tw" =~ ^[0-9]+$ && $_tw -gt 0 ]] && term_w="$_tw"
                 [[ "$_th" =~ ^[0-9]+$ && $_th -gt 0 ]] && term_h="$_th"
             fi
-            [[ ${LINES:-0} =~ ^[0-9]+$ && ${LINES:-0} -gt 0 ]] && term_h="$LINES"
-            [[ ${COLUMNS:-0} =~ ^[0-9]+$ && ${COLUMNS:-0} -gt 0 ]] && term_w="$COLUMNS"
+            (( term_w < 20 )) && term_w=20
+            (( term_h < 10 )) && term_h=10
 
-            local term_height="$term_h"
+            # Room left of the info (one cell gap): the image may never
+            # overlap the info text.
+            local _col_budget=$(( term_w - max_info_width - 2 ))
+            (( _col_budget < 15 )) && _col_budget=15
+            # "Half the terminal" is the normal cap. Wide images that would
+            # otherwise look tiny are allowed to scale up past it as long as
+            # the info still comfortably fits beside them.
+            local _unstretch_w=$_col_budget
+            (( _unstretch_w > 90 )) && _unstretch_w=90
 
-            local _col_budget=$(( term_w - max_info_width - 4 ))
-            [[ $_col_budget -lt 15 ]] && _col_budget=15
-            local _box_max_w=$(( term_w / 2 ))
-            [[ $_box_max_w -lt 15 ]] && _box_max_w=15
-            [[ $_box_max_w -gt $_col_budget ]] && _box_max_w=$_col_budget
+            # Height cap: the image may be up to 3x the info tall (so the
+            # info always gets extra blank lines after its last entry and the
+            # image fills that space), still bounded to the screen so the URL
+            # and prompt remain visible.
+            local _row_cap=$(( _info_h * 3 ))
+            local _term_cap=$(( term_h - 3 ))
+            (( _term_cap < 5 )) && _term_cap=5
+            (( _row_cap > _term_cap )) && _row_cap=$_term_cap
+            (( _row_cap < 5 )) && _row_cap=5
+            # Guarantee the bigger layout: aim at least at twice the info so
+            # the image is visibly taller than the text (when the screen has
+            # the rows for it).
+            local _min_h=$(( _info_h * 2 ))
+            (( _min_h > _row_cap )) && _min_h=$_row_cap
 
-            # Height cap: twice the info, kept on screen (URL + prompt).
-            local _row_cap=$(( _info_h * 2 ))
-            local _term_cap=$(( term_height - 3 ))
-            [[ $_term_cap -lt 5 ]] && _term_cap=5
-            [[ $_row_cap -gt $_term_cap ]] && _row_cap=$_term_cap
-            [[ $_row_cap -lt 5 ]] && _row_cap=5
-
-            # Largest width whose *measured* placed height still fits the cap.
-            # chafa (same real cell aspect as the terminal) gives the true
-            # height for a candidate width, so wide images are width-bound and
-            # tall/square ones height-bound with exact results.
             local img_w img_h
             if (( _pix_w > 0 && _pix_h > 0 )); then
-                img_w=$_box_max_w
+                # Width to reach the target height is derived from the real
+                # ratio; it may go past half the terminal, but only as far as
+                # the info still fits beside it.
+                local _need_w=$(( _min_h * _pix_w / _pix_h ))
+                local _stretch_w=$(( term_w * 7 / 10 ))
+                (( _stretch_w > _col_budget )) && _stretch_w=$_col_budget
+                local _limit_w=$(( term_w / 2 ))
+                (( _need_w > _limit_w )) && _limit_w=$_need_w
+                (( _limit_w > _stretch_w )) && _limit_w=$_stretch_w
+                (( _limit_w < 8 )) && _limit_w=8
+
+                # Largest width whose measured placed height fits the cap;
+                # step down until it does (exact for every aspect).
+                img_w=$_limit_w
                 img_h=$(( (_pix_h * img_w + _pix_w - 1) / _pix_w ))
-                if command -v chafa &>/dev/null; then
-                    local _try _th
-                    while (( img_w > 15 )); do
-                        _th="$(_img_placed_height "$tmpfile" "$img_w" "$img_h")"
-                        if [[ $_th =~ ^[0-9]+$ && -n $_th ]]; then
-                            if (( _th <= _row_cap )); then
-                                img_h=$_th
-                                break
-                            fi
-                        else
-                            # couldn't measure: fall back to the ratio
-                            img_h=$(( (_pix_h * img_w + _pix_w - 1) / _pix_w ))
-                            (( img_h <= _row_cap )) && break
-                        fi
-                        img_w=$(( img_w - 1 ))
-                    done
-                else
-                    (( img_h > _row_cap )) && { img_h=$_row_cap; img_w=$(( (_pix_w * _row_cap) / _pix_h )); }
-                fi
-                [[ $img_w -lt 15 ]] && img_w=15
-                [[ $img_w -gt $_box_max_w ]] && img_w=$_box_max_w
-                [[ $img_h -gt $_row_cap ]] && img_h=$_row_cap
-                [[ $img_h -lt 1 ]] && img_h=1
+                while (( img_h > _row_cap && img_w > 8 )); do
+                    img_w=$(( img_w - 1 ))
+                    img_h=$(( (_pix_h * img_w + _pix_w - 1) / _pix_w ))
+                done
+                [[ $img_w -gt $_unstretch_w ]] && img_w=$_unstretch_w
+                (( img_w < 10 )) && img_w=10
+                (( img_h > _row_cap )) && img_h=$_row_cap
+                (( img_h < 1 )) && img_h=1
             else
                 # Unknown dimensions: square-ish at the info height
                 img_h=$_info_h
-                img_w=$_box_max_w
-                [[ $img_h -gt $_row_cap ]] && img_h=$_row_cap
-                [[ $img_h -lt 5 ]] && img_h=5
+                img_w=$_col_budget
+                (( img_h > _row_cap )) && img_h=$_row_cap
+                (( img_h < 5 )) && img_h=5
             fi
+            # Info column, as a 1-based column right after the image + gap.
+            local info_col=$(( img_w + 2 ))
 
             # Rows the image really covers (the placed height). chafa/kitty
             # scale to the box *width* and derive the height from the real
@@ -366,8 +361,6 @@ main() {
                 fi
             fi
 
-            # Info sits right after the image, with a one-cell gap.
-            local info_col=$(( img_w + 2 ))
             # Info stays compact. When the image is taller than the info,
             # blank lines are appended *after* the last info line (per the
             # requested layout) so the image uses that new vertical space;

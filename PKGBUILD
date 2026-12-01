@@ -1,7 +1,7 @@
 # Maintainer: JGH0 <jgh0@users.noreply.github.com>
 
 pkgname=waifufetch
-pkgver=1.4.2
+pkgver=1.4.3
 pkgrel=1
 pkgdesc="System info with a random waifu decoration -- like fastfetch with anime"
 arch=('any')
@@ -12,7 +12,7 @@ optdepends=('kitty: native image display in kitty terminal'
             'chafa: terminal image display in any terminal'
             'jp2a: black and white ASCII art fallback'
             'img2txt: colored ASCII art fallback (caca-utils)')
-source=("$pkgname-$pkgver.tar.gz::https://github.com/JGH0/$pkgname/archive/v1.4.2.tar.gz")
+source=("$pkgname-$pkgver.tar.gz::https://github.com/JGH0/$pkgname/archive/v1.4.3.tar.gz")
 sha256sums=('0000000000000000000000000000000000000000000000000000000000000000')
 
 package() {

@@ -9,6 +9,19 @@ set -euo pipefail 2>/dev/null || set -eu
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 source "$SCRIPT_DIR/libwaifu.sh"
 
+# _img_placed_height FILE W H - rows an image really occupies when placed in
+# a WxH character box (chafa/kitty scale by width, height from the real pixel
+# ratio, quantised to rows). Prints the row count, or nothing on failure.
+_img_placed_height() {
+    local _f="$1" _w="$2" _h="$3" _hdr _rh
+    _hdr="$(chafa -f kitty --size="${_w}x${_h}" --view-size="${_w}x${_h}" --scale=max \
+        --animate=off "$_f" 2>/dev/null \
+        | head -c 400 | tr '\033' '\n' | grep -m1 '_G' || true)"
+    _rh="$(printf '%s' "$_hdr" | grep -o 'r=[0-9]*' | head -1 | cut -d= -f2)"
+    [[ "$_rh" =~ ^[0-9]+$ && "$_rh" -gt 0 ]] && printf '%s' "$_rh"
+    return 0
+}
+
 main() {
     # ============================================================
     # Parse flags (shared with the `waifu` command)
@@ -228,48 +241,158 @@ main() {
             local i
             for ((i=0; i<CONFIG_LOGO_PADDING_TOP; i++)); do echo; done
 
-            # Compute image dimensions: 2/3 terminal width, respect AR
-            local _dim _img_pix_w _img_pix_h
+            # ============================================================
+            # Image fit driven by the image's real resolution/ratio
+            # ============================================================
+            # Read the file's pixel dimensions up front (works for the API
+            # image, a local -i file or a GIF). From them we decide how the
+            # image will really be laid out, so the info column and the
+            # prompt can sit right next to the image instead of a fixed gap.
+            local _dim _pix_w=0 _pix_h=0
             _dim="$(get_img_pixel_size "$tmpfile" 2>/dev/null || echo '')"
-            _img_pix_w="${_dim%% *}"
-            _img_pix_h="${_dim##* }"
+            if [[ "$_dim" == *" "* ]]; then
+                _pix_w="${_dim%% *}"
+                _pix_h="${_dim##* }"
+            fi
+            [[ "$_pix_w" =~ ^[0-9]+$ ]] || _pix_w=0
+            [[ "$_pix_h" =~ ^[0-9]+$ ]] || _pix_h=0
 
-            # Match block mode sizing
-            local img_w=$((width / 2 - 2))
-            [[ $img_w -lt 15 ]] && img_w=15
-            [[ $img_w -gt 100 ]] && img_w=100
-            local img_h=$((img_w * 2 / 3))
-            [[ $img_h -lt $INFO_LINE_COUNT ]] && img_h=$INFO_LINE_COUNT
+            # ---- Unified sizing (one rule for every image) ----
+            # Everything derives from the image's real aspect ratio (w/h).
+            # The image is made exactly as large as its natural aspect allows
+            # inside the space it has, and the info block is then given as
+            # many blank lines (after its last line) as needed to match the
+            # image height, so the prompt always follows the taller one.
+            #
+            # Caps: image width <= half terminal (and never so wide the info
+            # is cut off); image height <= twice the info height; and the
+            # whole thing stays on screen.
+            local _info_h=$INFO_LINE_COUNT
+            [[ $_info_h -lt 1 ]] && _info_h=1
+
             local term_height="${LINES:-24}"
             command -v tput &>/dev/null && term_height="$(tput lines 2>/dev/null || echo 24)"
-            local _cap=$((term_height - 3))
-            [[ $img_h -gt $_cap ]] && img_h=$_cap
-            [[ $img_h -lt 5 ]] && img_h=5
 
-            # Compute actual rendered image size in text cells (cell aspect ~2:1)
-            local _rendered_w=$img_w _rendered_h=$img_h
-            if [[ $_img_pix_w -gt 0 && $_img_pix_h -gt 0 ]]; then
-                local _w_by_h=$(( (2 * img_h * _img_pix_w + _img_pix_h - 1) / _img_pix_h ))
-                local _h_by_w=$(( (img_w * _img_pix_h + 2 * _img_pix_w - 1) / (2 * _img_pix_w) ))
-                if (( _w_by_h <= img_w )); then
-                    _rendered_w=$_w_by_h; _rendered_h=$img_h
-                else
-                    _rendered_w=$img_w; _rendered_h=$_h_by_w
-                fi
-                [[ $_rendered_w -lt 8  ]] && _rendered_w=8
-                [[ $_rendered_w -gt $img_w ]] && _rendered_w=$img_w
-                [[ $_rendered_h -lt $INFO_LINE_COUNT ]] && _rendered_h=$INFO_LINE_COUNT
-                [[ $_rendered_h -gt $img_h ]] && _rendered_h=$img_h
+            local _col_budget=$(( width - max_info_width - 4 ))
+            [[ $_col_budget -lt 15 ]] && _col_budget=15
+            local _box_max_w=$(( width / 2 ))
+            [[ $_box_max_w -lt 15 ]] && _box_max_w=15
+            [[ $_box_max_w -gt $_col_budget ]] && _box_max_w=$_col_budget
+
+            # Desktop terminal by default: 120x40 text cells (a common
+            # 1080p/4K default font size). LINES/COLUMNS from the shell are
+            # often stale/stripped; the TTY size is preferred when available.
+            local term_w="$width" term_h=40
+            if command -v tput &>/dev/null; then
+                local _tw _th
+                _tw="$(tput cols 2>/dev/null || true)"
+                _th="$(tput lines 2>/dev/null || true)"
+                [[ "$_tw" =~ ^[0-9]+$ && $_tw -gt 0 ]] && term_w="$_tw"
+                [[ "$_th" =~ ^[0-9]+$ && $_th -gt 0 ]] && term_h="$_th"
             fi
-            local info_col=$((_rendered_w + 2))
+            [[ ${LINES:-0} =~ ^[0-9]+$ && ${LINES:-0} -gt 0 ]] && term_h="$LINES"
+            [[ ${COLUMNS:-0} =~ ^[0-9]+$ && ${COLUMNS:-0} -gt 0 ]] && term_w="$COLUMNS"
+
+            local term_height="$term_h"
+
+            local _col_budget=$(( term_w - max_info_width - 4 ))
+            [[ $_col_budget -lt 15 ]] && _col_budget=15
+            local _box_max_w=$(( term_w / 2 ))
+            [[ $_box_max_w -lt 15 ]] && _box_max_w=15
+            [[ $_box_max_w -gt $_col_budget ]] && _box_max_w=$_col_budget
+
+            # Height cap: twice the info, kept on screen (URL + prompt).
+            local _row_cap=$(( _info_h * 2 ))
+            local _term_cap=$(( term_height - 3 ))
+            [[ $_term_cap -lt 5 ]] && _term_cap=5
+            [[ $_row_cap -gt $_term_cap ]] && _row_cap=$_term_cap
+            [[ $_row_cap -lt 5 ]] && _row_cap=5
+
+            # Largest width whose *measured* placed height still fits the cap.
+            # chafa (same real cell aspect as the terminal) gives the true
+            # height for a candidate width, so wide images are width-bound and
+            # tall/square ones height-bound with exact results.
+            local img_w img_h
+            if (( _pix_w > 0 && _pix_h > 0 )); then
+                img_w=$_box_max_w
+                img_h=$(( (_pix_h * img_w + _pix_w - 1) / _pix_w ))
+                if command -v chafa &>/dev/null; then
+                    local _try _th
+                    while (( img_w > 15 )); do
+                        _th="$(_img_placed_height "$tmpfile" "$img_w" "$img_h")"
+                        if [[ $_th =~ ^[0-9]+$ && -n $_th ]]; then
+                            if (( _th <= _row_cap )); then
+                                img_h=$_th
+                                break
+                            fi
+                        else
+                            # couldn't measure: fall back to the ratio
+                            img_h=$(( (_pix_h * img_w + _pix_w - 1) / _pix_w ))
+                            (( img_h <= _row_cap )) && break
+                        fi
+                        img_w=$(( img_w - 1 ))
+                    done
+                else
+                    (( img_h > _row_cap )) && { img_h=$_row_cap; img_w=$(( (_pix_w * _row_cap) / _pix_h )); }
+                fi
+                [[ $img_w -lt 15 ]] && img_w=15
+                [[ $img_w -gt $_box_max_w ]] && img_w=$_box_max_w
+                [[ $img_h -gt $_row_cap ]] && img_h=$_row_cap
+                [[ $img_h -lt 1 ]] && img_h=1
+            else
+                # Unknown dimensions: square-ish at the info height
+                img_h=$_info_h
+                img_w=$_box_max_w
+                [[ $img_h -gt $_row_cap ]] && img_h=$_row_cap
+                [[ $img_h -lt 5 ]] && img_h=5
+            fi
+
+            # Rows the image really covers (the placed height). chafa/kitty
+            # scale to the box *width* and derive the height from the real
+            # pixel dimensions, quantised to character rows - the formula can
+            # be off by a row or two, so measure it with chafa's kitty
+            # renderer (same real cell aspect the terminal uses) and read the
+            # placed rows from the "r=" field.
+            local _rendered_h=""
+            if command -v chafa &>/dev/null; then
+                _rendered_h="$(_img_placed_height "$tmpfile" "$img_w" "$img_h")"
+            fi
+            if [[ ! $_rendered_h =~ ^[0-9]+$ || $_rendered_h -lt 1 ]]; then
+                # Fallback: width * ratio, capped by the box height
+                _rendered_h=$img_h
+                if (( _pix_w > 0 && _pix_h > 0 )); then
+                    local _by_w=$(( (_pix_h * img_w + _pix_w - 1) / _pix_w ))
+                    (( _by_w < _rendered_h )) && _rendered_h=$_by_w
+                fi
+            fi
+
+            # Info sits right after the image, with a one-cell gap.
+            local info_col=$(( img_w + 2 ))
+            # Info stays compact. When the image is taller than the info,
+            # blank lines are appended *after* the last info line (per the
+            # requested layout) so the image uses that new vertical space;
+            # the prompt follows the image.
+            local _content_h=$(( _rendered_h > _info_h ? _rendered_h : _info_h ))
+            local _info_out=("${INFO_LINES[@]}")
+            if (( _rendered_h > _info_h )); then
+                local _pad
+                for ((_pad=_info_h; _pad<_rendered_h; _pad++)); do
+                    _info_out+=("")
+                done
+            fi
+            local _prompt_row=$(( _content_h + 1 ))
+            [[ $DEBUG -eq 1 ]] && echo "[debug] sixel box: ${img_w}x${img_h} px:${_pix_w}x${_pix_h} est_h:$_rendered_h content:$_content_h info:$_info_h prompt:$_prompt_row" >&2
 
             # ---- Kitty native: clear + place at top + side-by-side info ----
             if [[ -n "${KITTY_WINDOW_ID:-}" || "${TERM:-}" == *kitty* ]] && command -v kitty &>/dev/null; then
                 printf '\033[2J\033[H\033[?25l'
-                for ((_rl=0; _rl<INFO_LINE_COUNT; _rl++)); do
-                    printf '\033[%d;%dH%s' $((_rl + 1)) "$info_col" "${INFO_LINES[$_rl]:-}"
+                for ((_rl=0; _rl<${#_info_out[@]}; _rl++)); do
+                    printf '\033[%d;%dH%s' $((_rl + 1)) "$info_col" "${_info_out[$_rl]:-}"
                 done
-                kitty +kitten icat --place "${img_w}x${img_h}@0x0" --align left --z-index -1 --silent "$tmpfile" 2>/dev/null || {
+                # Fit to the box without stretching (preserving the aspect
+                # ratio). The box is already shaped by the image's own
+                # resolution, so "both" lands it exactly at the measured size.
+                kitty +kitten icat --place "${img_w}x${img_h}@0x0" --align left --fit both --z-index 1 --silent "$tmpfile" 2>/dev/null || {
                     printf '\033[?25h'
                     local _art_lines
                     _readlines _art_lines < <(image_to_text "$tmpfile" "$width" "$INFO_LINE_COUNT" chafa "$max_info_width" || true)
@@ -278,19 +401,45 @@ main() {
                     rm -f "${tmpfile:-}"
                     return
                 }
-                local _url_row=$((_rendered_h + 1))
-                printf '\033[%d;1H' $_url_row
+                # URL on its own row right below the content, so the shell
+                # prompt follows immediately (no trailing blank rows).
+                printf '\033[%d;1H' "$_prompt_row"
                 [[ $NO_LINK -eq 0 ]] && echo "$image_url"
                 printf '\033[?25h'
             else
-                local _art_lines
-                _readlines _art_lines < <(image_to_text "$tmpfile" "$width" "$INFO_LINE_COUNT" chafa "$max_info_width" || true)
-                if [[ ${#_art_lines[@]} -gt 0 ]]; then
-                    print_side_by_side_raw _art_lines INFO_LINES
-                else
-                    for _line in "${INFO_LINES[@]}"; do
-                        printf '  %s\n' "$_line"
+                # No kitty: render a real sixel image. Note this branch used
+                # to fall back to chafa's *text block* art, which is not a
+                # sixel at all and just re-printed the ASCII logo next to the
+                # system info.
+                if command -v chafa &>/dev/null; then
+                    # Blank the output area so there's a clean canvas, and
+                    # leave room for the image on the right if the terminal
+                    # would otherwise scroll (margin-right).
+                    for ((_rl=0; _rl<_content_h; _rl++)); do echo; done
+                    # Move to the top of the blanked area (column 1).
+                    printf '\033[%dA\r' "$_content_h"
+                    for ((_rl=0; _rl<${#_info_out[@]}; _rl++)); do
+                        printf '\033[%d;%dH%s' $((_rl + 1)) "$info_col" "${_info_out[$_rl]:-}"
                     done
+                    printf '\033[1;1H'
+                    # Print the sixel image in its own column (size + right
+                    # margin, no stretching) so it sits beside the info
+                    # instead of expanding to the full terminal width.
+                    chafa -f sixels --size="${img_w}x${img_h}" \
+                        --view-size="${img_w}x${img_h}" \
+                        --margin-right=$((width - img_w - 1)) \
+                        --animate=off --polite=off "$tmpfile" 2>/dev/null || true
+                    printf '\033[%d;1H' "$_prompt_row"
+                else
+                    local _art_lines
+                    _readlines _art_lines < <(image_to_text "$tmpfile" "$width" "$INFO_LINE_COUNT" chafa "$max_info_width" || true)
+                    if [[ ${#_art_lines[@]} -gt 0 ]]; then
+                        print_side_by_side_raw _art_lines INFO_LINES
+                    else
+                        for _line in "${INFO_LINES[@]}"; do
+                            printf '  %s\n' "$_line"
+                        done
+                    fi
                 fi
                 [[ $NO_LINK -eq 0 ]] && echo "$image_url"
             fi
@@ -345,7 +494,6 @@ main() {
                 local frame_art=()
                 local frame_lines=$info_count
                 local display_lines=$(( info_count > gif_h ? info_count : gif_h ))
-                local art_width=0
                 for ((idx=0; idx<frame_count; idx++)); do
                     local out
                     out=$(chafa --format=symbols --symbols=block \
@@ -359,15 +507,11 @@ main() {
                         ((nl++))
                     done
                     frame_art+=("${lines[@]}")
-                    if [[ $idx -eq 0 ]]; then
-                        for line in "${lines[@]}"; do
-                            local clean=$(printf '%s' "$line" | sed 's/\x1b\[[0-9;]*[a-zA-Z]//g; s/[[:space:]]*$//')
-                            local llen=${#clean}
-                            [[ $llen -gt $art_width ]] && art_width=$llen
-                        done
-                    fi
                 done
-                [[ $art_width -lt 1 ]] && art_width=$gif_w
+                # NB: art width must not be measured from the rendered frames;
+                # sizing uses the fixed box width below so the info column does
+                # not jump between frames or between differently shaped GIFs.
+                local art_width=$gif_w
 
                 local info_col=$((art_width + 2))
 

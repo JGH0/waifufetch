@@ -418,16 +418,33 @@ is_gif_file() {
 
 # ============================================================
 # get_img_pixel_size - returns "W H" in pixels for an image file
-# Tries identify, sips, ffprobe. Returns empty on failure.
+# Tries identify, sips, ffprobe, then chafa (common where ImageMagick is not
+# installed, e.g. Arch "chafa" setups). Returns empty on failure.
 # ============================================================
 get_img_pixel_size() {
     local file="$1" dim='' w h
     if command -v identify &>/dev/null; then
         dim="$(identify -format '%w %h' "$file" 2>/dev/null)"
-    elif command -v sips &>/dev/null; then
+    fi
+    if [[ -z "$dim" ]] && command -v sips &>/dev/null; then
         dim="$(sips -g pixelWidth -g pixelHeight "$file" 2>/dev/null | awk '/pixelWidth/ {w=$2} /pixelHeight/ {h=$2} END {print w, h}')"
-    elif command -v ffprobe &>/dev/null; then
+    fi
+    if [[ -z "$dim" ]] && command -v ffprobe &>/dev/null; then
         dim="$(ffprobe -v error -select_streams v:0 -show_entries stream=width,height -of default=noprint_wrappers=1:nokey=1 "$file" 2>/dev/null | paste -d' ' - -)"
+    fi
+    if [[ -z "$dim" ]] && command -v chafa &>/dev/null; then
+        # chafa's sixel header reports the rendered size: ESC P 0;1;0 q "1;1;W;H...
+        local _hdr
+        _hdr="$(chafa -f sixels --size=100x100 --view-size=100x100 --scale=max \
+            --animate=off --polite=off "$file" 2>/dev/null | head -c 200 \
+            | tr '\033' '\n' | grep -m1 '"1;1;' || true)"
+        _hdr="${_hdr#*q\"1;1;}"
+        _hdr="${_hdr%%#*}"
+        w="${_hdr%%;*}"
+        h="${_hdr#*;}"
+        if [[ "$w" =~ ^[0-9]+$ && "$h" =~ ^[0-9]+$ ]]; then
+            dim="$w $h"
+        fi
     fi
     printf '%s' "$dim"
 }
